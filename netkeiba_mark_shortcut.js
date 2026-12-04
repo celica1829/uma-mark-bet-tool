@@ -59,6 +59,43 @@
     return false;
   }
 
+  function clickMarkAndWaitForSave(choice, root, timeoutMs = 10000) {
+    const win = root.defaultView;
+    const originalCartAdd = win && win.cart_add_item;
+    if (typeof originalCartAdd !== "function") return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer;
+      const finish = (saved) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        win.cart_add_item = originalCartAdd;
+        resolve(saved);
+      };
+      timer = setTimeout(() => finish(false), timeoutMs);
+      win.cart_add_item = function (group, itemId, itemValue, itemPrice, clientData, callback, callbackError) {
+        return originalCartAdd.call(this, group, itemId, itemValue, itemPrice, clientData,
+          function (data) {
+            try {
+              if (typeof callback === "function") callback(data);
+            } finally {
+              finish(true);
+            }
+          },
+          function (error) {
+            try {
+              if (typeof callbackError === "function") callbackError(error);
+            } finally {
+              finish(false);
+            }
+          }
+        );
+      };
+      choice.click();
+    });
+  }
+
   async function applyMarks(entries, race, root = document) {
     const menusReady = await waitForMarkMenus(root);
     root.querySelectorAll(`.${MARK_CLASS}`).forEach((node) => node.remove());
@@ -75,6 +112,7 @@
         missingHorses.push(target.name);
         continue;
       }
+
       const markCell = row.querySelector("td.CheckMark, .CheckMark, td.Horse_Select, .Horse_Select");
       if (!markCell) {
         missingMarkCells.push(target.name);
@@ -84,10 +122,9 @@
       const option = select && Array.from(select.options).find((item) => normalizeName(item.dataset.htmlText || item.textContent) === normalizeName(target.mark));
       const choice = option && markCell.querySelectorAll(".tzSelect .dropDown li")[option.index];
       if (!choice || !option) { missingMarkCells.push(target.name); continue; }
-      choice.click();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      if (select.value === option.value) applied += 1;
-      else { choice.click(); await new Promise((resolve) => setTimeout(resolve, 500)); if (select.value === option.value) applied += 1; else missingMarkCells.push(target.name); }
+      const saved = await clickMarkAndWaitForSave(choice, root);
+      if (saved && select.value === option.value) applied += 1;
+      else missingMarkCells.push(target.name);
     }
     return { applied, expected: targets.length, missingHorses, missingMarkCells };
   }
