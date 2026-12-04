@@ -84,7 +84,7 @@
     return { applied, expected: targets.length, missingHorses, missingMarkCells };
   }
 
-  async function discoverRaceUrls(raceId) { const ymd = /^\d{12}$/.test(raceId) ? raceId.slice(0, 8) : ""; if (!ymd) return new Map(); const response = await fetch(`${location.origin}/top/race_list.html?kaisai_date=${ymd}`, { credentials: "include" }); if (!response.ok) return new Map(); const page = new DOMParser().parseFromString(await response.text(), "text/html"); const urls = new Map(); for (const link of page.querySelectorAll('a[href*="race_id="]')) { const linkedRaceId = new URL(link.href, location.href).searchParams.get("race_id") || ""; if (!/^\d{12}$/.test(linkedRaceId)) continue; const place = PLACE_BY_CODE[linkedRaceId.slice(4, 6)]; const raceNumber = String(Number(linkedRaceId.slice(10, 12))); if (place) urls.set(`${place}_${raceNumber}`, `${location.origin}/race/shutuba.html?race_id=${linkedRaceId}`); } return urls; }
+  async function discoverRaceUrls(raceId) { const ymd = /^\d{12}$/.test(raceId) ? raceId.slice(0, 8) : ""; if (!ymd) return new Map(); const listUrl = location.hostname.startsWith("race.sp.") ? `${location.origin}/?pid=race_list&kaisai_date=${ymd}` : `${location.origin}/top/race_list.html?kaisai_date=${ymd}`; const response = await fetch(listUrl, { credentials: "include" }); if (!response.ok) return new Map(); const page = new DOMParser().parseFromString(await response.text(), "text/html"); const urls = new Map(); for (const link of page.querySelectorAll('a[href*="race_id="]')) { const linkedRaceId = new URL(link.href, location.href).searchParams.get("race_id") || ""; if (!/^\d{12}$/.test(linkedRaceId)) continue; const place = PLACE_BY_CODE[linkedRaceId.slice(4, 6)]; const raceNumber = String(Number(linkedRaceId.slice(10, 12))); if (place) urls.set(`${place}_${raceNumber}`, `${location.origin}/race/shutuba.html?race_id=${linkedRaceId}`); } return urls; }
   function loadRaceDocument(url) { return new Promise((resolve, reject) => { const frame = document.createElement("iframe"); frame.style.cssText = "position:fixed;width:1px;height:1px;left:-10px;top:-10px;opacity:0;pointer-events:none;"; frame.onload = () => resolve({ frame, doc: frame.contentDocument }); frame.onerror = () => reject(new Error(url)); frame.src = url; document.body.appendChild(frame); }); }
   async function applyAllRaces(entries, race, raceId) {
     const results = []; const raceUrls = await discoverRaceUrls(raceId); const groups = new Map();
@@ -111,6 +111,15 @@
     });
   }
 
+  function finishShortcut(result) {
+    if (typeof completion !== "function") return;
+    try {
+      completion(result);
+    } catch (_error) {
+      // ショートカットのランタイムがコールバック呼び出しに失敗してもスクリプト自体は落とさない
+    }
+  }
+
   try {
     const race = currentRace();
     if (!race?.place) {
@@ -121,6 +130,6 @@
   } catch (error) {
     alert(`印反映スクリプトでエラーが発生しました: ${error.message || error}`);
   } finally {
-    completion("印反映スクリプトを終了しました");
+    finishShortcut("印反映スクリプトを終了しました");
   }
 })();
