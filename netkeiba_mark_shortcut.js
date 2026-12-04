@@ -34,107 +34,73 @@
     document.head.appendChild(style);
   }
 
-  async function waitForMarkMenus(root, timeoutMs = 10000) {
+  function findHorseRow(root, target) {
+    const horseNode = Array.from(root.querySelectorAll("a, .HorseName, [class*='HorseName']")).find((node) => normalizeName(node.textContent) === normalizeName(target.name));
+    const numberNode = Array.from(root.querySelectorAll("[class*='Umaban']")).find((node) => String(node.textContent).trim() === target.number);
+    return horseNode?.closest("tr, .HorseList, [class*='HorseList']") || numberNode?.closest("tr, .HorseList, [class*='HorseList']");
+  }
+  async function waitForTargetRows(rootSource, targets, timeoutMs = 30000) {
     const startedAt = Date.now();
     while (Date.now() - startedAt < timeoutMs) {
-      const rows = Array.from(root.querySelectorAll("tr.HorseList, tr[class*='HorseList']")).filter((row) => row.querySelector("td.Horse_Select, td.CheckMark"));
-      if (rows.length > 0 && Array.from(rows).every((row) => { const select = row.querySelector("select[id^='mark_']"); const menuItems = select?.parentElement?.querySelectorAll(".tzSelect .dropDown li"); return select && menuItems?.length === select.options.length; })) return true;
+      const root = rootSource.contentDocument || rootSource;
+      const allTargetsReady = targets.every((target) => {
+        const row = findHorseRow(root, target);
+        const cell = row?.querySelector("td.Horse_Select, td.CheckMark, .Horse_Select, .CheckMark");
+        return cell && (cell.querySelector("select[id^='mark_']") || cell.querySelector(".HorseCheck_Select"));
+      });
+      if (allTargetsReady) return true;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     return false;
   }
-
-  async function ensureFrameMarkMode(frame, timeoutMs = 20000) {
-    const startedAt = Date.now(); let modeToggleClicked = false;
-    while (Date.now() - startedAt < timeoutMs) {
-      const root = frame.contentDocument;
-      if (!root) { await new Promise((resolve) => setTimeout(resolve, 250)); continue; }
-      const rows = Array.from(root.querySelectorAll("tr.HorseList, tr[class*='HorseList']")).filter((row) => row.querySelector("td.Horse_Select, td.CheckMark"));
-      const menusReady = rows.length > 0 && Array.from(rows).every((row) => { const select = row.querySelector("select[id^='mark_']"); const menuItems = select?.parentElement?.querySelectorAll(".tzSelect .dropDown li"); return select && menuItems?.length === select.options.length; });
-      if (menusReady) return true;
-      const checkboxMode = root.querySelector(".HorseCheck_Select"); const modeButton = root.querySelector(".Shutuba_Table_Btn01");
-      if (!modeToggleClicked && checkboxMode && modeButton) { modeToggleClicked = true; modeButton.click(); }
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-    return false;
-  }
-
-  function clickMarkAndWaitForSave(choice, root, timeoutMs = 10000) {
-    const win = root.defaultView;
-    const originalCartAdd = win && win.cart_add_item;
-    if (typeof originalCartAdd !== "function") return Promise.resolve(false);
+  function saveMark(group, itemId, clientData, timeoutMs = 10000) {
+    if (typeof window.cart_add_item !== "function") return Promise.resolve({ ok: false, reason: "保存APIなし" });
     return new Promise((resolve) => {
       let settled = false;
-      let timer;
-      const finish = (saved) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        win.cart_add_item = originalCartAdd;
-        resolve(saved);
-      };
-      timer = setTimeout(() => finish(false), timeoutMs);
-      win.cart_add_item = function (group, itemId, itemValue, itemPrice, clientData, callback, callbackError) {
-        return originalCartAdd.call(this, group, itemId, itemValue, itemPrice, clientData,
-          function (data) {
-            try {
-              if (typeof callback === "function") callback(data);
-            } finally {
-              finish(true);
-            }
-          },
-          function (error) {
-            try {
-              if (typeof callbackError === "function") callbackError(error);
-            } finally {
-              finish(false);
-            }
-          }
-        );
-      };
-      choice.click();
+      const finish = (result) => { if (settled) return; settled = true; clearTimeout(timer); resolve(result); };
+      const timer = setTimeout(() => finish({ ok: false, reason: "保存応答タイムアウト" }), timeoutMs);
+      window.cart_add_item(group, itemId, 1, 0, clientData,
+        (data) => finish({ ok: true, data }),
+        (error) => finish({ ok: false, reason: error?.reason || "保存API拒否" })
+      );
     });
   }
 
-  async function applyMarks(entries, race, root = document) {
-    const menusReady = await waitForMarkMenus(root);
-    root.querySelectorAll(`.${MARK_CLASS}`).forEach((node) => node.remove());
+  async function applyMarks(entries, race, raceId, rootSource = document) {
     const targets = entries.filter((entry) => entry.place === race.place && entry.race === race.race);
+    await waitForTargetRows(rootSource, targets);
+    const root = rootSource.contentDocument || rootSource;
     let applied = 0;
     const missingHorses = [];
-    const missingMarkCells = [];
-    if (!menusReady) return { applied, expected: targets.length, missingHorses, missingMarkCells: targets.map((target) => target.name) };
+    const saveErrors = [];
+    const markCode = { "◎": "1", "〇": "2", "▲": "3", "△": "4", "☆": "5", "✓": "98", "消": "99" };
     for (const target of targets) {
-      const horseNode = Array.from(root.querySelectorAll("a, .HorseName, [class*='HorseName']")).find((node) => normalizeName(node.textContent) === normalizeName(target.name));
-      const numberNode = Array.from(root.querySelectorAll("[class*='Umaban']")).find((node) => String(node.textContent).trim() === target.number);
-      const row = horseNode?.closest("tr, .HorseList, [class*='HorseList']") || numberNode?.closest("tr, .HorseList, [class*='HorseList']");
+      const row = findHorseRow(root, target);
       if (!row) {
         missingHorses.push(target.name);
         continue;
       }
-
       const markCell = row.querySelector("td.CheckMark, .CheckMark, td.Horse_Select, .Horse_Select");
-      if (!markCell) {
-        missingMarkCells.push(target.name);
-        continue;
-      }
-      const select = markCell.querySelector("select");
-      const option = select && Array.from(select.options).find((item) => normalizeName(item.dataset.htmlText || item.textContent) === normalizeName(target.mark));
-      const choice = option && markCell.querySelectorAll(".tzSelect .dropDown li")[option.index];
-      if (!choice || !option) { missingMarkCells.push(target.name); continue; }
-      const saved = await clickMarkAndWaitForSave(choice, root);
-      if (saved && select.value === option.value) applied += 1;
-      else missingMarkCells.push(target.name);
+      const select = markCell?.querySelector("select[id^='mark_']");
+      const checkbox = markCell?.querySelector(".HorseCheck_Select");
+      const itemId = select?.name || checkbox?.name;
+      const markOption = select && Array.from(select.options).find((item) => normalizeName(item.dataset.htmlText || item.textContent) === normalizeName(target.mark));
+      const code = markOption ? markOption.value.split("_")[1] : markCode[target.mark];
+      const horseNumber = (markOption?.value || select?.value || checkbox?.value || "").split("_")[0];
+      if (!markCell || !itemId || !horseNumber || !code) { saveErrors.push(`${target.name}: 印情報取得失敗`); continue; }
+      const result = await saveMark(`horse_${raceId}`, itemId, `${horseNumber}_${code}`);
+      if (result.ok) applied += 1;
+      else saveErrors.push(`${target.name}: ${result.reason}`);
     }
-    return { applied, expected: targets.length, missingHorses, missingMarkCells };
+    return { applied, expected: targets.length, missingHorses, saveErrors };
   }
 
   async function discoverRaceUrls(raceId) { const ymd = /^\d{12}$/.test(raceId) ? raceId.slice(0, 8) : ""; if (!ymd) return new Map(); const listUrl = location.hostname.startsWith("race.sp.") ? `${location.origin}/?pid=race_list&kaisai_date=${ymd}` : `${location.origin}/top/race_list.html?kaisai_date=${ymd}`; const response = await fetch(listUrl, { credentials: "include" }); if (!response.ok) return new Map(); const page = new DOMParser().parseFromString(await response.text(), "text/html"); const urls = new Map(); for (const link of page.querySelectorAll('a[href*="race_id="]')) { const linkedRaceId = new URL(link.href, location.href).searchParams.get("race_id") || ""; if (!/^\d{12}$/.test(linkedRaceId)) continue; const place = PLACE_BY_CODE[linkedRaceId.slice(4, 6)]; const raceNumber = String(Number(linkedRaceId.slice(10, 12))); if (place) urls.set(`${place}_${raceNumber}`, `${location.origin}/race/shutuba.html?race_id=${linkedRaceId}`); } return urls; }
-  function loadRaceDocument(url) { return new Promise((resolve, reject) => { const frame = document.createElement("iframe"); frame.style.cssText = "position:fixed;width:1px;height:1px;left:-10px;top:-10px;opacity:0;pointer-events:none;"; frame.onload = () => resolve({ frame, doc: frame.contentDocument }); frame.onerror = () => reject(new Error(url)); frame.src = url; document.body.appendChild(frame); }); }
+  function loadRaceDocument(url) { const frame = document.createElement("iframe"); frame.style.cssText = "position:fixed;width:1px;height:1px;left:-10px;top:-10px;opacity:0;pointer-events:none;"; frame.src = url; document.body.appendChild(frame); return { frame }; }
   async function applyAllRaces(entries, race, raceId) {
     const results = []; const raceUrls = await discoverRaceUrls(raceId); const groups = new Map();
     for (const entry of entries) { const key = `${entry.place}_${entry.race}`; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(entry); }
-    for (const [key, targets] of groups) { const [groupPlace, raceNumber] = key.split('_'); const url = raceUrls.get(key) || (groupPlace === race.place ? `${location.origin}/race/shutuba.html?race_id=${raceId.slice(0, 10)}${String(raceNumber).padStart(2, '0')}` : ''); if (!url) { results.push(`${groupPlace}${raceNumber}R: race_id取得失敗`); continue; } let frameInfo; try { frameInfo = await loadRaceDocument(url); const markModeReady = await ensureFrameMarkMode(frameInfo.frame); if (!markModeReady) { results.push(`${groupPlace}${raceNumber}R: 印モード準備失敗`); frameInfo.frame.remove(); continue; } const result = await applyMarks(targets, { place: groupPlace, race: raceNumber }, frameInfo.frame.contentDocument); await new Promise((resolve) => setTimeout(resolve, 500)); const failures = [...result.missingHorses, ...result.missingMarkCells]; const detail = failures.length ? ` (${failures.join('、')})` : ''; results.push(`${groupPlace}${raceNumber}R: ${result.applied}/${result.expected}${detail}`); frameInfo.frame.remove(); } catch (_e) { results.push(`${groupPlace}${raceNumber}R: 読み込み失敗`); frameInfo?.frame.remove(); } }
+    for (const [key, targets] of groups) { const [groupPlace, raceNumber] = key.split('_'); const url = raceUrls.get(key) || (groupPlace === race.place ? `${location.origin}/race/shutuba.html?race_id=${raceId.slice(0, 10)}${String(raceNumber).padStart(2, '0')}` : ''); if (!url) { results.push(`${groupPlace}${raceNumber}R: race_id取得失敗`); continue; } let frameInfo; try { frameInfo = loadRaceDocument(url); const targetRaceId = new URL(url).searchParams.get('race_id'); const result = await applyMarks(targets, { place: groupPlace, race: raceNumber }, targetRaceId, frameInfo.frame); await new Promise((resolve) => setTimeout(resolve, 250)); const failures = [...result.missingHorses, ...result.saveErrors]; const detail = failures.length ? ` (${failures.join('、')})` : ''; results.push(`${groupPlace}${raceNumber}R: ${result.applied}/${result.expected}${detail}`); frameInfo.frame.remove(); } catch (_e) { results.push(`${groupPlace}${raceNumber}R: 読み込み失敗`); frameInfo?.frame.remove(); } }
     return results;
   }
 
