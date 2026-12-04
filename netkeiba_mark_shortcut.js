@@ -115,6 +115,7 @@
       const entries = parseEntries(textarea.value); const raceId = new URL(location.href).searchParams.get("race_id"); const batchResults = await applyAllRaces(entries, race, raceId);
       overlay.remove();
       alert(`対象レースへの反映が完了しました。\n${batchResults.join("\n")}`);
+      if (entries.length > 0) { document.cookie = "mark_mode=mark; path=/; max-age=31536000; domain=.netkeiba.com;"; location.reload(); }
     });
   }
 
