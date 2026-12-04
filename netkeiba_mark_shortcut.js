@@ -37,19 +37,36 @@
   async function waitForMarkMenus(root, timeoutMs = 10000) {
     const startedAt = Date.now();
     while (Date.now() - startedAt < timeoutMs) {
-      const rows = root.querySelectorAll("tr.HorseList, tr[class*='HorseList']");
-      if (rows.length > 0 && Array.from(rows).every((row) => row.querySelector("select[id^='mark_']"))) return true;
+      const rows = Array.from(root.querySelectorAll("tr.HorseList, tr[class*='HorseList']")).filter((row) => row.querySelector("td.Horse_Select, td.CheckMark"));
+      if (rows.length > 0 && Array.from(rows).every((row) => { const select = row.querySelector("select[id^='mark_']"); const menuItems = select?.parentElement?.querySelectorAll(".tzSelect .dropDown li"); return select && menuItems?.length === select.options.length; })) return true;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     return false;
   }
+
+  async function ensureFrameMarkMode(frame, timeoutMs = 20000) {
+    const startedAt = Date.now(); let modeToggleClicked = false;
+    while (Date.now() - startedAt < timeoutMs) {
+      const root = frame.contentDocument;
+      if (!root) { await new Promise((resolve) => setTimeout(resolve, 250)); continue; }
+      const rows = Array.from(root.querySelectorAll("tr.HorseList, tr[class*='HorseList']")).filter((row) => row.querySelector("td.Horse_Select, td.CheckMark"));
+      const menusReady = rows.length > 0 && Array.from(rows).every((row) => { const select = row.querySelector("select[id^='mark_']"); const menuItems = select?.parentElement?.querySelectorAll(".tzSelect .dropDown li"); return select && menuItems?.length === select.options.length; });
+      if (menusReady) return true;
+      const checkboxMode = root.querySelector(".HorseCheck_Select"); const modeButton = root.querySelector(".Shutuba_Table_Btn01");
+      if (!modeToggleClicked && checkboxMode && modeButton) { modeToggleClicked = true; modeButton.click(); }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return false;
+  }
+
   async function applyMarks(entries, race, root = document) {
-    await waitForMarkMenus(root);
+    const menusReady = await waitForMarkMenus(root);
     root.querySelectorAll(`.${MARK_CLASS}`).forEach((node) => node.remove());
     const targets = entries.filter((entry) => entry.place === race.place && entry.race === race.race);
     let applied = 0;
     const missingHorses = [];
     const missingMarkCells = [];
+    if (!menusReady) return { applied, expected: targets.length, missingHorses, missingMarkCells: targets.map((target) => target.name) };
     for (const target of targets) {
       const horseNode = Array.from(root.querySelectorAll("a, .HorseName, [class*='HorseName']")).find((node) => normalizeName(node.textContent) === normalizeName(target.name));
       const numberNode = Array.from(root.querySelectorAll("[class*='Umaban']")).find((node) => String(node.textContent).trim() === target.number);
@@ -66,20 +83,11 @@
       const select = markCell.querySelector("select");
       const option = select && Array.from(select.options).find((item) => normalizeName(item.dataset.htmlText || item.textContent) === normalizeName(target.mark));
       const choice = option && markCell.querySelectorAll(".tzSelect .dropDown li")[option.index];
-      if (choice) {
-        choice.click();
-        await new Promise((resolve) => setTimeout(resolve, 250));
-      } else if (select && option) {
-        select.value = option.value;
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-      } else if (!markCell.querySelector(`.${MARK_CLASS}`)) {
-        const badge = document.createElement("span");
-        badge.className = MARK_CLASS;
-        badge.textContent = target.mark;
-        badge.title = `${target.mark} ${target.number} ${target.name}`;
-        markCell.appendChild(badge);
-      }
-      applied += 1;
+      if (!choice || !option) { missingMarkCells.push(target.name); continue; }
+      choice.click();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      if (select.value === option.value) applied += 1;
+      else { choice.click(); await new Promise((resolve) => setTimeout(resolve, 500)); if (select.value === option.value) applied += 1; else missingMarkCells.push(target.name); }
     }
     return { applied, expected: targets.length, missingHorses, missingMarkCells };
   }
@@ -89,7 +97,7 @@
   async function applyAllRaces(entries, race, raceId) {
     const results = []; const raceUrls = await discoverRaceUrls(raceId); const groups = new Map();
     for (const entry of entries) { const key = `${entry.place}_${entry.race}`; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(entry); }
-    for (const [key, targets] of groups) { const [groupPlace, raceNumber] = key.split('_'); const url = raceUrls.get(key) || (groupPlace === race.place ? `${location.origin}/race/shutuba.html?race_id=${raceId.slice(0, 10)}${String(raceNumber).padStart(2, '0')}` : ''); if (!url) { results.push(`${groupPlace}${raceNumber}R: race_id取得失敗`); continue; } let frameInfo; try { frameInfo = await loadRaceDocument(url); const result = await applyMarks(targets, { place: groupPlace, race: raceNumber }, frameInfo.doc); await new Promise((resolve) => setTimeout(resolve, 500)); results.push(`${groupPlace}${raceNumber}R: ${result.applied}/${result.expected}`); frameInfo.frame.remove(); } catch (_e) { results.push(`${groupPlace}${raceNumber}R: 読み込み失敗`); frameInfo?.frame.remove(); } }
+    for (const [key, targets] of groups) { const [groupPlace, raceNumber] = key.split('_'); const url = raceUrls.get(key) || (groupPlace === race.place ? `${location.origin}/race/shutuba.html?race_id=${raceId.slice(0, 10)}${String(raceNumber).padStart(2, '0')}` : ''); if (!url) { results.push(`${groupPlace}${raceNumber}R: race_id取得失敗`); continue; } let frameInfo; try { frameInfo = await loadRaceDocument(url); const markModeReady = await ensureFrameMarkMode(frameInfo.frame); if (!markModeReady) { results.push(`${groupPlace}${raceNumber}R: 印モード準備失敗`); frameInfo.frame.remove(); continue; } const result = await applyMarks(targets, { place: groupPlace, race: raceNumber }, frameInfo.doc); await new Promise((resolve) => setTimeout(resolve, 500)); const failures = [...result.missingHorses, ...result.missingMarkCells]; const detail = failures.length ? ` (${failures.join('、')})` : ''; results.push(`${groupPlace}${raceNumber}R: ${result.applied}/${result.expected}${detail}`); frameInfo.frame.remove(); } catch (_e) { results.push(`${groupPlace}${raceNumber}R: 読み込み失敗`); frameInfo?.frame.remove(); } }
     return results;
   }
 
@@ -104,10 +112,9 @@
     textarea.focus();
     overlay.querySelector(".ngwe-cancel").addEventListener("click", () => overlay.remove());
     overlay.querySelector("button:not(.ngwe-cancel)").addEventListener("click", async () => {
-      const entries = parseEntries(textarea.value); const result = await applyMarks(entries, race); const raceId = new URL(location.href).searchParams.get("race_id"); const batchResults = await applyAllRaces(entries, race, raceId);
+      const entries = parseEntries(textarea.value); const raceId = new URL(location.href).searchParams.get("race_id"); const batchResults = await applyAllRaces(entries, race, raceId);
       overlay.remove();
-      const detail = result.missingHorses.length ? `\n出走行が見つからない馬: ${result.missingHorses.join("、")}` : result.missingMarkCells.length ? `\n印欄が見つからない馬: ${result.missingMarkCells.join("、")}` : "";
-      alert(`${result.applied}頭を含む対象レースへ反映しました。\n${batchResults.join("\n")}${detail}`);
+      alert(`対象レースへの反映が完了しました。\n${batchResults.join("\n")}`);
     });
   }
 
