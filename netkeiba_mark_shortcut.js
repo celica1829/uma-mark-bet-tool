@@ -39,20 +39,6 @@
     const numberNode = Array.from(root.querySelectorAll("[class*='Umaban']")).find((node) => String(node.textContent).trim() === target.number);
     return horseNode?.closest("tr, .HorseList, [class*='HorseList']") || numberNode?.closest("tr, .HorseList, [class*='HorseList']");
   }
-  async function waitForTargetRows(rootSource, targets, timeoutMs = 30000) {
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < timeoutMs) {
-      const root = rootSource.contentDocument || rootSource;
-      const allTargetsReady = targets.every((target) => {
-        const row = findHorseRow(root, target);
-        const cell = row?.querySelector("td.Horse_Select, td.CheckMark, .Horse_Select, .CheckMark");
-        return cell && (cell.querySelector("select[id^='mark_']") || cell.querySelector(".HorseCheck_Select"));
-      });
-      if (allTargetsReady) return true;
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-    return false;
-  }
   function saveMark(group, itemId, clientData, timeoutMs = 10000) {
     if (typeof window.cart_add_item !== "function") return Promise.resolve({ ok: false, reason: "保存APIなし" });
     return new Promise((resolve) => {
@@ -68,7 +54,6 @@
 
   async function applyMarks(entries, race, raceId, rootSource = document) {
     const targets = entries.filter((entry) => entry.place === race.place && entry.race === race.race);
-    await waitForTargetRows(rootSource, targets);
     const root = rootSource.contentDocument || rootSource;
     let applied = 0;
     const missingHorses = [];
@@ -96,11 +81,11 @@
   }
 
   async function discoverRaceUrls(raceId) { const ymd = /^\d{12}$/.test(raceId) ? raceId.slice(0, 8) : ""; if (!ymd) return new Map(); const listUrl = location.hostname.startsWith("race.sp.") ? `${location.origin}/?pid=race_list&kaisai_date=${ymd}` : `${location.origin}/top/race_list.html?kaisai_date=${ymd}`; const response = await fetch(listUrl, { credentials: "include" }); if (!response.ok) return new Map(); const page = new DOMParser().parseFromString(await response.text(), "text/html"); const urls = new Map(); for (const link of page.querySelectorAll('a[href*="race_id="]')) { const linkedRaceId = new URL(link.href, location.href).searchParams.get("race_id") || ""; if (!/^\d{12}$/.test(linkedRaceId)) continue; const place = PLACE_BY_CODE[linkedRaceId.slice(4, 6)]; const raceNumber = String(Number(linkedRaceId.slice(10, 12))); if (place) urls.set(`${place}_${raceNumber}`, `${location.origin}/race/shutuba.html?race_id=${linkedRaceId}`); } return urls; }
-  function loadRaceDocument(url) { const frame = document.createElement("iframe"); frame.style.cssText = "position:fixed;width:1px;height:1px;left:-10px;top:-10px;opacity:0;pointer-events:none;"; frame.src = url; document.body.appendChild(frame); return { frame }; }
+  async function loadRaceDocument(url) { const response = await fetch(url, { credentials: "include" }); if (!response.ok) throw new Error(`race page returned ${response.status}`); return new DOMParser().parseFromString(await response.text(), "text/html"); }
   async function applyAllRaces(entries, race, raceId) {
     const results = []; const raceUrls = await discoverRaceUrls(raceId); const groups = new Map();
     for (const entry of entries) { const key = `${entry.place}_${entry.race}`; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(entry); }
-    for (const [key, targets] of groups) { const [groupPlace, raceNumber] = key.split('_'); const url = raceUrls.get(key) || (groupPlace === race.place ? `${location.origin}/race/shutuba.html?race_id=${raceId.slice(0, 10)}${String(raceNumber).padStart(2, '0')}` : ''); if (!url) { results.push(`${groupPlace}${raceNumber}R: race_id取得失敗`); continue; } let frameInfo; try { frameInfo = loadRaceDocument(url); const targetRaceId = new URL(url).searchParams.get('race_id'); const result = await applyMarks(targets, { place: groupPlace, race: raceNumber }, targetRaceId, frameInfo.frame); await new Promise((resolve) => setTimeout(resolve, 250)); const details = []; if (result.missingHorses.length) details.push(`出走行なし: ${result.missingHorses.join('、')}`); if (result.saveErrors.length) details.push(`保存失敗: ${result.saveErrors.join('、')}`); const detail = details.length ? ` (${details.join('; ')})` : ''; results.push(`${groupPlace}${raceNumber}R: ${result.applied}/${result.expected}${detail}`); frameInfo.frame.remove(); } catch (_e) { results.push(`${groupPlace}${raceNumber}R: 読み込み失敗`); frameInfo?.frame.remove(); } }
+    for (const [key, targets] of groups) { const [groupPlace, raceNumber] = key.split('_'); const url = raceUrls.get(key) || (groupPlace === race.place ? `${location.origin}/race/shutuba.html?race_id=${raceId.slice(0, 10)}${String(raceNumber).padStart(2, '0')}` : ''); if (!url) { results.push(`${groupPlace}${raceNumber}R: race_id取得失敗`); continue; } try { const raceDocument = await loadRaceDocument(url); const targetRaceId = new URL(url).searchParams.get('race_id'); const result = await applyMarks(targets, { place: groupPlace, race: raceNumber }, targetRaceId, raceDocument); const details = []; if (result.missingHorses.length) details.push(`出走行なし: ${result.missingHorses.join('、')}`); if (result.saveErrors.length) details.push(`保存失敗: ${result.saveErrors.join('、')}`); const detail = details.length ? ` (${details.join('; ')})` : ''; results.push(`${groupPlace}${raceNumber}R: ${result.applied}/${result.expected}${detail}`); } catch (_e) { results.push(`${groupPlace}${raceNumber}R: 読み込み失敗`); } }
     return results;
   }
 
