@@ -40,15 +40,17 @@
     return horseNode?.closest("tr, .HorseList, [class*='HorseList']") || numberNode?.closest("tr, .HorseList, [class*='HorseList']");
   }
   function saveMark(group, itemId, clientData, timeoutMs = 10000) {
-    if (typeof window.cart_add_item !== "function") return Promise.resolve({ ok: false, reason: "保存APIなし" });
     return new Promise((resolve) => {
       let settled = false;
-      const finish = (result) => { if (settled) return; settled = true; clearTimeout(timer); resolve(result); };
+      const callbackName = `ngwe_mark_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+      const script = document.createElement("script");
+      const finish = (result) => { if (settled) return; settled = true; clearTimeout(timer); delete window[callbackName]; script.remove(); resolve(result); };
+      window[callbackName] = (response) => { if (response?.status === "OK") finish({ ok: true, data: response.data }); else finish({ ok: false, reason: response?.reason || "保存API拒否" }); };
       const timer = setTimeout(() => finish({ ok: false, reason: "保存応答タイムアウト" }), timeoutMs);
-      window.cart_add_item(group, itemId, 1, 0, clientData,
-        (data) => finish({ ok: true, data }),
-        (error) => finish({ ok: false, reason: error?.reason || "保存API拒否" })
-      );
+      script.onerror = () => finish({ ok: false, reason: "保存API通信失敗" });
+      const params = new URLSearchParams({ pid: "api_post_social_cart", input: "UTF-8", output: "jsonp", action: "add", group, item_id: itemId, item_value: "1", item_price: "0", client_data: clientData, callback: callbackName });
+      script.src = `${window._action_api_url || location.origin}/?${params.toString()}`;
+      document.head.appendChild(script);
     });
   }
 
